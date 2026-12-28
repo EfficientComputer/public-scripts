@@ -3,7 +3,7 @@
   Install, update, or uninstall the Efficient Computer effcc SDK on Windows (native, no WSL).
 
 .DESCRIPTION
-  effcc-setup.ps1 install   [-Token <token> | -Wheel <path>] [-Extras <list>] [-Rc] [-Version <v>] [-Venv <dir>] [-Python <exe>] [-NoDeps] [-NoDsp] [-Yes]
+  effcc-setup.ps1 install   [-Token <token> | -Wheel <path>] [-Extras <list>] [-Rc] [-Version <v>] [-Venv <dir>] [-Python <exe>] [-NoDeps] [-NoDsp] [-NoStart] [-Yes]
   effcc-setup.ps1 update    [same options; reuses the index configured at install]
   effcc-setup.ps1 uninstall [-Yes] [-Purge]
 
@@ -41,6 +41,7 @@ param(
   [string]$Venv = "$HOME\effcc-env",
   [string]$Python = '',
   [switch]$NoDeps,
+  [switch]$NoStart,
   [switch]$Yes,
   [switch]$Purge
 )
@@ -253,10 +254,19 @@ function Do-Install {
   & (Join-Path $Venv 'Scripts\eff-flash.exe') --help | Out-Null
   if ($LASTEXITCODE -eq 0) { Ok 'eff-flash runs' }
 
+  Install-Start
+
   Write-Host ''
-  Write-Host 'Done. In every PowerShell window where you build or flash, activate the environment first:'
-  Write-Host "  & $Venv\Scripts\Activate.ps1"
-  Write-Host '  (if PowerShell refuses: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned)'
+  if ($NoStart) {
+    Write-Host 'Done. In every PowerShell window where you build or flash, activate the environment first:'
+    Write-Host "  & $Venv\Scripts\Activate.ps1"
+    Write-Host '  (if PowerShell refuses: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned)'
+  } else {
+    Write-Host 'Done. Open a new PowerShell window and run:'
+    Write-Host '  eff-start'
+    Write-Host "It activates the environment and reports whether your EVK is connected."
+    Write-Host "Or double-click `"$ShortcutName`" on the desktop, which does the same."
+  }
   Write-Host ''
   Write-Host 'Then, for example:'
   Write-Host '  effcc --version'
@@ -264,6 +274,48 @@ function Do-Install {
   Write-Host '  cd electron-examples\app_examples'
   Write-Host '  cmake -S . -B bld -G Ninja; cmake --build bld --target quickstart'
   Write-Host '  eff-flash bld\quickstart\fabric\quickstart'
+}
+
+# ---------------------------------------------------------------------------
+# eff-start: one command (and a desktop shortcut) that opens a ready-to-build PowerShell
+# ---------------------------------------------------------------------------
+$ShortcutName = 'Efficient SDK'
+function Get-StartBinDir { if ($env:EFF_START_BIN_DIR) { $env:EFF_START_BIN_DIR } else { Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps' } }
+function Get-ShortcutDir { if ($env:EFF_SHORTCUT_DIR) { $env:EFF_SHORTCUT_DIR } else { [Environment]::GetFolderPath('Desktop') } }
+
+function Install-Start {
+  if ($NoStart) { return }
+  Say 'Adding the eff-start command'
+  $startPs1 = Join-Path $Venv 'Scripts\eff-start.ps1'
+  @"
+# Activates the effcc environment and reports whether an EVK is connected. Written by effcc-setup.ps1.
+& '$Venv\Scripts\Activate.ps1'
+`$v = (effcc --version 2>`$null | Select-String '^Version: ') -replace '^Version: ', ''
+Write-Host "effcc environment active: `$v"
+`$f = (eff-flash --version 2>`$null | Select-String '^EVK firmware: ') -replace '^EVK firmware: ', ''
+if (`$f) { Write-Host "EVK connected, programmer firmware `$f" } else { Write-Host 'No EVK detected. Connect it and power it on, then run eff-start again.' }
+"@ | Set-Content -Encoding UTF8 $startPs1
+  # A .cmd on the user's PATH works from PowerShell and cmd alike, and needs no profile edit and no
+  # change to the script execution policy: it opens a PowerShell, inside this window, with the
+  # environment active.
+  $bin = Get-StartBinDir
+  if (Test-Path $bin) {
+    "@echo off`r`npowershell.exe -NoLogo -NoExit -ExecutionPolicy Bypass -File `"$startPs1`"" | Set-Content -Encoding ASCII (Join-Path $bin 'eff-start.cmd')
+    Ok 'eff-start added (type eff-start in any PowerShell or Command Prompt window)'
+  } else { Warn "could not add eff-start: $bin does not exist" }
+  try {
+    $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path (Get-ShortcutDir) "$ShortcutName.lnk"))
+    $s.TargetPath = (Get-Command powershell.exe).Source
+    $s.Arguments = "-NoLogo -NoExit -ExecutionPolicy Bypass -File `"$startPs1`""
+    $s.WorkingDirectory = $HOME
+    $s.Description = 'Open PowerShell with the effcc environment active'
+    $s.Save(); Ok "desktop shortcut created: $ShortcutName"
+  } catch { Warn 'could not create the desktop shortcut; eff-start still works from any PowerShell window' }
+}
+
+function Remove-Start {
+  Remove-Item -ErrorAction SilentlyContinue (Join-Path (Get-StartBinDir) 'eff-start.cmd')
+  Remove-Item -ErrorAction SilentlyContinue (Join-Path (Get-ShortcutDir) "$ShortcutName.lnk")
 }
 
 # ---------------------------------------------------------------------------
@@ -275,6 +327,7 @@ function Do-Uninstall {
     if (Confirm-Step "Delete the Python environment $Venv?") { Remove-Item -Recurse -Force $Venv; Ok "removed $Venv" }
   }
   Clear-Legacy
+  Remove-Start
   # Leftovers from older installs: only with -Purge, and confirmed one by one even with -Yes.
   $leftovers = @(Get-ChildItem -Path $HOME -Filter 'effcc.old-*' -Directory -ErrorAction SilentlyContinue)
   $link = Join-Path $HOME 'effcc'

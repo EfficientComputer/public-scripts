@@ -31,6 +31,8 @@
 #   --python <exe>     Python interpreter used to create the environment
 #   --no-deps          skip installing system packages (cmake, ninja, minicom, ...)
 #   --no-udev          skip installing the udev rules (Linux only)
+#   --no-start         don't add the eff-start command to your shell profile (or, on WSL, the
+#                      desktop shortcut)
 #   --yes              don't ask for confirmation
 #   --purge            (uninstall) also offer to delete older zip installs, downloaded
 #                      effcc zips and wheels, and older ML environments in your home directory
@@ -52,6 +54,7 @@ PRE=""
 PIN=""
 EXTRAS=""
 EXTRAS_GIVEN=0
+DO_START=1
 INSTALL_DSP=1
 PYTHON=""
 DO_DEPS=1
@@ -134,6 +137,7 @@ while [ $# -gt 0 ]; do
     --python=*) PYTHON="${1#*=}" ;;
     --no-deps) DO_DEPS=0 ;;
     --no-udev) DO_UDEV=0 ;;
+    --no-start) DO_START=0 ;;
     --yes|-y)  ASSUME_YES=1 ;;
     --purge)   PURGE=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -545,6 +549,89 @@ MSG
   echo "Note: after a power cycle or reconnect, rerun  $(rerun_hint attach-evk)  if the EVK disappears from WSL."
 }
 
+# ----------------------------------------------------------------------------
+# eff-start: one command that makes a new terminal ready to build and flash
+# ----------------------------------------------------------------------------
+START_BEGIN="# >>> effcc eff-start >>>"
+START_END="# <<< effcc eff-start <<<"
+SHORTCUT_NAME="Efficient SDK (WSL)"
+
+remove_start_block() {
+  local rc tmp
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    [ -f "$rc" ] && grep -qF "$START_BEGIN" "$rc" || continue
+    tmp="$(mktemp)"
+    awk -v b="$START_BEGIN" -v e="$START_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip{print}' "$rc" > "$tmp" && cat "$tmp" > "$rc"
+    rm -f "$tmp"
+  done
+}
+
+# Run PowerShell on the Windows side of WSL (the WindowsApps alias is not always on PATH).
+win_powershell() {
+  local c
+  for c in powershell.exe /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe; do
+    if command -v "$c" >/dev/null 2>&1 || [ -x "$c" ]; then "$c" -NoProfile -NonInteractive -Command "$1" 2>/dev/null | tr -d '\r'; return; fi
+  done
+  return 1
+}
+
+install_wsl_shortcut() {
+  [ "$IS_WSL" = 1 ] || return 0
+  local distro="${WSL_DISTRO_NAME:-Ubuntu}" ps
+  # The shortcut opens the distro in the Linux home directory with EFF_START set, which the
+  # profile block below turns into one eff-start run.
+  ps="\$d = if (\$env:EFF_SHORTCUT_DIR) { \$env:EFF_SHORTCUT_DIR } else { [Environment]::GetFolderPath('Desktop') };"
+  ps+=" \$s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path \$d '$SHORTCUT_NAME.lnk'));"
+  ps+=" \$s.TargetPath = (Join-Path \$env:WINDIR 'System32\\wsl.exe');"
+  ps+=" \$s.Arguments = '-d $distro --cd ~ -e env EFF_START=1 bash -li';"
+  ps+=" \$s.Description = 'Open WSL with the EVK attached and the effcc environment active';"
+  ps+=" \$s.Save(); Write-Output \$s.FullName"
+  local made; made="$(win_powershell "$ps" || true)"
+  if [ -n "$made" ]; then ok "desktop shortcut created: $SHORTCUT_NAME"; else warn "could not create the Windows desktop shortcut; eff-start still works from any Ubuntu terminal"; fi
+}
+
+remove_wsl_shortcut() {
+  [ "$IS_WSL" = 1 ] || return 0
+  win_powershell "\$d = if (\$env:EFF_SHORTCUT_DIR) { \$env:EFF_SHORTCUT_DIR } else { [Environment]::GetFolderPath('Desktop') }; Remove-Item -ErrorAction SilentlyContinue (Join-Path \$d '$SHORTCUT_NAME.lnk')" >/dev/null || true
+}
+
+install_start() {
+  [ "$DO_START" = 1 ] || return 0
+  local rc; rc="$(shell_rc)"
+  if [[ "$rc" == *fish* ]]; then warn "eff-start is not set up for fish; activate with: $(activate_hint)"; return 0; fi
+  say "Adding the eff-start command"
+  # Keep a copy of this script next to the environment: eff-start uses it to attach the EVK on WSL.
+  if [ -f "$0" ] && [ "$(basename "$0")" = effcc-setup.sh ]; then
+    cp "$0" "$VENV/bin/effcc-setup.sh"
+  else
+    curl -fsSL "$SCRIPT_URL" -o "$VENV/bin/effcc-setup.sh" 2>/dev/null || warn "could not save a copy of the setup script; eff-start will skip attaching the EVK"
+  fi
+  cat > "$VENV/bin/eff-start.sh" <<EFFSTART
+# Defines eff-start. Sourced from your shell profile; written by effcc-setup.sh.
+eff-start() {
+  local venv="$VENV"
+  if [ ! -f "\$venv/bin/activate" ]; then echo "eff-start: no effcc environment at \$venv"; return 1; fi
+  if grep -qi microsoft /proc/version 2>/dev/null && [ -f "\$venv/bin/effcc-setup.sh" ]; then
+    bash "\$venv/bin/effcc-setup.sh" attach-evk --venv "\$venv" || true
+  fi
+  . "\$venv/bin/activate"
+  echo "effcc environment active: \$(effcc --version 2>/dev/null | sed -n 's/^Version: //p')"
+  local evk; evk="\$(eff-flash --version 2>/dev/null | sed -n 's/^EVK firmware: //p')"
+  if [ -n "\$evk" ]; then echo "EVK connected, programmer firmware \$evk"; else echo "No EVK detected. Connect it and power it on, then run eff-start again."; fi
+}
+EFFSTART
+  remove_start_block
+  {
+    echo "$START_BEGIN"
+    echo "# Adds the eff-start command (effcc SDK). Remove with: effcc-setup.sh uninstall"
+    echo "[ -f \"$VENV/bin/eff-start.sh\" ] && . \"$VENV/bin/eff-start.sh\""
+    echo '[ -n "${EFF_START:-}" ] && { unset EFF_START; eff-start; }'
+    echo "$START_END"
+  } >> "$rc"
+  ok "eff-start added to $rc"
+  install_wsl_shortcut
+}
+
 verify() {
   say "Verifying"
   "$VENV/bin/effcc" --version | sed -n 's/^Version: /  effcc /p'
@@ -582,11 +669,24 @@ do_install() {
   install_udev
   setup_wsl_usbip
   verify
+  install_start
   if [ "$IS_WSL" = 1 ]; then attach_evk; fi
-  cat <<DONE
+  if [ "$DO_START" = 1 ] && [[ "$(shell_rc)" != *fish* ]]; then
+    cat <<DONE
+
+Done. Open a new terminal and run:
+  eff-start
+It activates the environment$([ "$IS_WSL" = 1 ] && echo ", attaches the EVK to WSL,") and reports whether your EVK is connected.$([ "$IS_WSL" = 1 ] && printf "\nOr double-click \"%s\" on the Windows desktop, which does the same." "$SHORTCUT_NAME")
+To activate only this terminal now:  $(activate_hint)
+DONE
+  else
+    cat <<DONE
 
 Done. In every terminal where you build or flash, activate the environment first:
   $(activate_hint)
+DONE
+  fi
+  cat <<DONE
 
 Then, for example:
   effcc --version
@@ -609,6 +709,8 @@ do_uninstall() {
   fi
 
   clean_legacy
+  remove_start_block; remove_wsl_shortcut
+  ok "removed the eff-start command"
 
   if [ "$OS" = "Linux" ] && [ -f "$UDEV_RULES_PATH" ] && [ "$DO_UDEV" = 1 ]; then
     if confirm "Remove the EVK udev rules ($UDEV_RULES_PATH)?"; then
