@@ -235,7 +235,7 @@ function Do-Install {
       Say "$Command`: newest effcc from the index configured in $Venv"
     } else {
       if (-not $Token) {
-        $secure = Read-Host "Paste your pip token from https://$IndexHost/ (input hidden)" -AsSecureString
+        $secure = Read-Host "Paste your pip token from https://$IndexHost/ and press Enter (shown as stars)" -AsSecureString
         $Token = [System.Net.NetworkCredential]::new('', $secure).Password
       }
       if (-not $Token) { Die "no token given. Pass -Token <token> (from https://$IndexHost/) or -Wheel <file>." }

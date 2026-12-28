@@ -21,7 +21,8 @@
 #                      and eff_dsp wheels in the same folder if you need them)
 #
 # Options:
-#   --extras <list>    comma-separated pip extras: litert, onnx, executorch, all
+#   --extras <list>    comma-separated pip extras: litert, onnx, executorch, all, or none.
+#                      Without this option, install asks which ML import tooling you want.
 #   --no-dsp           don't install the eff-dsp library package
 #   --rc               use the release-candidate index (testdownloads.efficient.computer) and
 #                      allow pre-release versions
@@ -50,6 +51,7 @@ INDEX_HOST="downloads.efficient.computer"
 PRE=""
 PIN=""
 EXTRAS=""
+EXTRAS_GIVEN=0
 INSTALL_DSP=1
 PYTHON=""
 DO_DEPS=1
@@ -123,8 +125,8 @@ while [ $# -gt 0 ]; do
     --rc)      INDEX_HOST="testdownloads.efficient.computer"; PRE="--pre" ;;
     --version) PIN="$2"; shift ;;
     --version=*) PIN="${1#*=}" ;;
-    --extras)  EXTRAS="$2"; shift ;;
-    --extras=*) EXTRAS="${1#*=}" ;;
+    --extras)  EXTRAS="$2"; EXTRAS_GIVEN=1; shift ;;
+    --extras=*) EXTRAS="${1#*=}"; EXTRAS_GIVEN=1 ;;
     --no-dsp|--no-kit) INSTALL_DSP=0 ;;
     --venv)    VENV="$2"; shift ;;
     --venv=*)  VENV="${1#*=}" ;;
@@ -340,13 +342,63 @@ configure_index() {
 
 venv_has_index() { "$VENV/bin/python" -m pip config --site get global.extra-index-url >/dev/null 2>&1; }
 
+# Read a secret from the terminal, echoing one star per character so a paste is visible.
+read_secret() {
+  local prompt="$1" ch="" reply=""
+  printf '%s' "$prompt" >/dev/tty
+  while IFS= read -r -s -n 1 ch </dev/tty; do
+    case "$ch" in
+      "") break ;;                                   # Enter
+      $'\177'|$'\b')                                 # Backspace
+        if [ -n "$reply" ]; then reply="${reply%?}"; printf '\b \b' >/dev/tty; fi ;;
+      *) reply+="$ch"; printf '*' >/dev/tty ;;
+    esac
+  done
+  printf '\n' >/dev/tty
+  SECRET="$reply"
+}
+
 ask_token() {
-  local reply=""
+  SECRET=""
   if [ -e /dev/tty ]; then
-    read -r -s -p "Paste your pip token from https://${INDEX_HOST}/ (input hidden): " reply </dev/tty || true
-    echo
+    read_secret "Paste your pip token from https://${INDEX_HOST}/ and press Enter: " || true
   fi
-  TOKEN="$reply"
+  TOKEN="$SECRET"
+}
+
+# Ask which ML import tooling to install, unless --extras or --yes already answered.
+ask_extras() {
+  [ "$EXTRAS_GIVEN" = 0 ] || { [ "$EXTRAS" != "none" ] || EXTRAS=""; return 0; }
+  [ "$ASSUME_YES" = 0 ] || return 0
+  [ -e /dev/tty ] || return 0
+  local reply=""
+  if [ "$OS" = "Darwin" ]; then
+    {
+      echo "Optional: ML import tooling, for converting trained models to run on the processor."
+      echo "Not needed to compile C or C++. Requires Python 3.10 to 3.13; the script can fetch one."
+      echo "  1) None (default)"
+      echo "  2) executorch  PyTorch models; pulls in PyTorch, about 1 GB of download"
+      echo "(LiteRT and ONNX import are not available on macOS.)"
+    } >/dev/tty
+    read -r -p "Choose 1 or 2 [1]: " reply </dev/tty || true
+    case "$reply" in 2|executorch) EXTRAS="executorch" ;; *) EXTRAS="" ;; esac
+  elif [ "$OS" = "Linux" ] && [ "$ARCH" = "x86_64" ]; then
+    {
+      echo "Optional: ML import tooling, for converting trained models to run on the processor."
+      echo "Not needed to compile C or C++. Requires Python 3.10 to 3.13; the script can fetch one."
+      echo "  1) None (default)"
+      echo "  2) litert      TensorFlow Lite / LiteRT models; about 150 MB of download"
+      echo "  3) onnx        ONNX models; about 300 MB of download"
+      echo "  4) executorch  PyTorch models; pulls in PyTorch, about 1 GB of download"
+      echo "  5) all         everything above"
+    } >/dev/tty
+    read -r -p "Choose 1 to 5 [1]: " reply </dev/tty || true
+    case "$reply" in
+      2|litert) EXTRAS="litert" ;; 3|onnx) EXTRAS="onnx" ;;
+      4|executorch) EXTRAS="executorch" ;; 5|all) EXTRAS="all" ;; *) EXTRAS="" ;;
+    esac
+  fi
+  if [ -n "$EXTRAS" ]; then ok "ML import tooling: $EXTRAS"; else ok "ML import tooling: none (add it later with: $(rerun_hint "update --extras <name>"))"; fi
 }
 
 pip_install_index() {
@@ -517,6 +569,7 @@ do_install() {
       say "$CMD: effcc from https://${INDEX_HOST}/ -> $VENV"
     fi
   fi
+  if [ "$CMD" = install ]; then ask_extras; elif [ "$EXTRAS" = none ]; then EXTRAS=""; fi
   install_deps
   ensure_venv
   if [ -n "$wheel" ]; then
