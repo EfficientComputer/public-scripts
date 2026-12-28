@@ -674,8 +674,9 @@ do_install() {
   if [ "$DO_START" = 1 ] && [[ "$(shell_rc)" != *fish* ]]; then
     cat <<DONE
 
-Done. Open a new terminal and run:
+Done. $([ "$IS_WSL" = 1 ] && echo "CLOSE THIS WINDOW NOW, then open a new Ubuntu terminal (Start > WSL)" || echo "Open a new terminal") and run:
   eff-start
+$([ "$IS_WSL" = 1 ] && echo "(eff-start only exists in windows opened after this install.)")
 It activates the environment$([ "$IS_WSL" = 1 ] && echo ", attaches the EVK to WSL,") and reports whether your EVK is connected.$([ "$IS_WSL" = 1 ] && printf "\nOr double-click \"%s\" on the Windows desktop, which does the same." "$SHORTCUT_NAME")
 To activate only this terminal now:  $(activate_hint)
 DONE
