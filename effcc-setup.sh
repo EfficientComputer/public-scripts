@@ -725,7 +725,8 @@ Then, for example:
   effcc --version
   cd ~ && git clone https://github.com/EfficientComputer/electron-examples.git
   cd electron-examples/app_examples
-  cmake -S . -B bld -G Ninja && cmake --build bld --target quickstart/fabric/quickstart
+  cmake -S . -B bld -G Ninja -DEFF_ARCH=e1     # use e1x for the Electron E1x EVK
+  cmake --build bld --target quickstart/fabric/quickstart
   eff-flash bld/quickstart/fabric/quickstart
 DONE
 }
@@ -771,7 +772,11 @@ do_uninstall() {
 
   echo
   echo "Uninstall complete. Open a new terminal so any removed environment variables take effect."
-  echo "Not removed: system packages (cmake, ninja, minicom, ...) and your dialout group membership."
+  if [ "$OS" = "Linux" ]; then
+    echo "Not removed: system packages (cmake, ninja, minicom, ...) and your dialout group membership."
+  else
+    echo "Not removed: the packages installed with Homebrew (cmake, ninja, minicom, ...)."
+  fi
 }
 
 case "$CMD" in
