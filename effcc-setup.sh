@@ -257,11 +257,11 @@ Move it aside (mv $VENV $VENV.old) and rerun so a compatible environment is crea
     # No suitable interpreter on PATH. uv can fetch one and seed the venv with pip.
     if ! command -v uv >/dev/null 2>&1 && [ -x "$HOME/.local/bin/uv" ]; then PATH="$HOME/.local/bin:$PATH"; fi
     if ! command -v uv >/dev/null 2>&1; then
-      if confirm "Python $(py_version "$py") is too new for the ML extras. Install uv (https://astral.sh/uv) to fetch Python 3.13?"; then
-        say "Installing uv into ~/.local/bin"
-        curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null || die "uv install failed"
-        PATH="$HOME/.local/bin:$PATH"
-      fi
+      # The user already chose the ML tooling, which was offered on the promise that the script can
+      # fetch a compatible Python. Do it without a second question.
+      say "Python $(py_version "$py") is too new for the ML tooling; fetching Python 3.13 with uv (https://astral.sh/uv, installed into ~/.local/bin)"
+      curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null || die "uv install failed"
+      PATH="$HOME/.local/bin:$PATH"
     fi
     if command -v uv >/dev/null 2>&1; then
       say "Python $(py_version "$py") is too new for the ML extras; creating $VENV with a uv-managed Python 3.13"
