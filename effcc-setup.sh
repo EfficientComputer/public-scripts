@@ -515,7 +515,7 @@ attach_evk() {
   if ! exe="$(usbipd_exe)"; then
     cat <<MSG
 usbipd was not found on the Windows side. If you have not installed it, in PowerShell (as Administrator) run:
-  winget install usbipd
+  winget install usbipd --source winget
 If you just installed it, WSL still has the old PATH: in PowerShell run  wsl --shutdown , reopen this
 Ubuntu terminal, and rerun:  $(rerun_hint attach-evk)
 MSG
