@@ -21,7 +21,8 @@
 #                      and eff_dsp wheels in the same folder if you need them)
 #
 # Options:
-#   --extras <list>    comma-separated pip extras: litert, onnx, executorch, all
+#   --extras <list>    comma-separated pip extras: litert, onnx, executorch, all, or none.
+#                      Without this option, install asks which ML import tooling you want.
 #   --no-dsp           don't install the eff-dsp library package
 #   --rc               use the release-candidate index (testdownloads.efficient.computer) and
 #                      allow pre-release versions
@@ -30,6 +31,8 @@
 #   --python <exe>     Python interpreter used to create the environment
 #   --no-deps          skip installing system packages (cmake, ninja, minicom, ...)
 #   --no-udev          skip installing the udev rules (Linux only)
+#   --no-start         don't add the eff-start command to your shell profile (or, on WSL, the
+#                      desktop shortcut)
 #   --yes              don't ask for confirmation
 #   --purge            (uninstall) also offer to delete older zip installs, downloaded
 #                      effcc zips and wheels, and older ML environments in your home directory
@@ -50,6 +53,8 @@ INDEX_HOST="downloads.efficient.computer"
 PRE=""
 PIN=""
 EXTRAS=""
+EXTRAS_GIVEN=0
+DO_START=1
 INSTALL_DSP=1
 PYTHON=""
 DO_DEPS=1
@@ -123,8 +128,8 @@ while [ $# -gt 0 ]; do
     --rc)      INDEX_HOST="testdownloads.efficient.computer"; PRE="--pre" ;;
     --version) PIN="$2"; shift ;;
     --version=*) PIN="${1#*=}" ;;
-    --extras)  EXTRAS="$2"; shift ;;
-    --extras=*) EXTRAS="${1#*=}" ;;
+    --extras)  EXTRAS="$2"; EXTRAS_GIVEN=1; shift ;;
+    --extras=*) EXTRAS="${1#*=}"; EXTRAS_GIVEN=1 ;;
     --no-dsp|--no-kit) INSTALL_DSP=0 ;;
     --venv)    VENV="$2"; shift ;;
     --venv=*)  VENV="${1#*=}" ;;
@@ -132,6 +137,7 @@ while [ $# -gt 0 ]; do
     --python=*) PYTHON="${1#*=}" ;;
     --no-deps) DO_DEPS=0 ;;
     --no-udev) DO_UDEV=0 ;;
+    --no-start) DO_START=0 ;;
     --yes|-y)  ASSUME_YES=1 ;;
     --purge)   PURGE=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -158,21 +164,35 @@ fi
 # ----------------------------------------------------------------------------
 # System dependencies
 # ----------------------------------------------------------------------------
+# Run a quiet, slow command with a visible sign of life: a message, then a dot every few seconds.
+busy() {
+  local msg="$1" rc=0 dots; shift
+  printf '     %s ' "$msg"
+  ( while :; do sleep 3; printf '.'; done ) & dots=$!
+  "$@" || rc=$?
+  kill "$dots" 2>/dev/null; wait "$dots" 2>/dev/null || true
+  if [ "$rc" = 0 ]; then echo " done"; else echo " failed"; fi
+  return "$rc"
+}
+
 install_deps() {
   [ "$DO_DEPS" = 1 ] || return 0
   say "Installing system dependencies"
   if [ "$OS" = "Darwin" ]; then
     command -v brew >/dev/null 2>&1 || die "Homebrew is required on macOS. Install it from https://brew.sh and rerun."
-    brew install cmake ninja minicom git python@3.12 >/dev/null || warn "brew install reported a problem; continuing"
+    busy "Installing packages with Homebrew. This can take several minutes" brew install cmake ninja minicom git python@3.12 >/dev/null || warn "brew install reported a problem; continuing"
   elif command -v apt-get >/dev/null 2>&1; then
-    sudo apt-get update -qq
+    echo "     This step needs administrator rights. Enter your password if asked."
+    sudo -v
+    busy "Refreshing the package list" sudo apt-get update -qq
     # libsm6/libice6: OpenCV's window plugin needs them for the SDK's host-side viewers
     # (for example the HM0360 camera example); default WSL images lack them.
-    sudo apt-get install -y -qq build-essential binutils libcurl4-openssl-dev cmake ninja-build git minicom unzip \
-      python3 python3-venv python3-pip libsm6 libice6
+    busy "Downloading and installing build tools. This can take several minutes" \
+      sudo apt-get install -y -qq build-essential binutils libcurl4-openssl-dev cmake ninja-build git minicom unzip \
+      python3 python3-venv python3-pip libsm6 libice6 >/dev/null
     if [ "$IS_WSL" = 1 ]; then
       # USB/IP client tools, so the EVK can be passed through from Windows (usbipd-win).
-      sudo apt-get install -y -qq linux-tools-generic hwdata usbutils
+      busy "Installing the USB tools for WSL" sudo apt-get install -y -qq linux-tools-generic hwdata usbutils >/dev/null
     fi
   elif command -v dnf >/dev/null 2>&1; then
     sudo dnf install -y gcc glibc-devel binutils libcurl-devel cmake ninja-build git minicom unzip python3 python3-pip libSM libICE
@@ -237,11 +257,11 @@ Move it aside (mv $VENV $VENV.old) and rerun so a compatible environment is crea
     # No suitable interpreter on PATH. uv can fetch one and seed the venv with pip.
     if ! command -v uv >/dev/null 2>&1 && [ -x "$HOME/.local/bin/uv" ]; then PATH="$HOME/.local/bin:$PATH"; fi
     if ! command -v uv >/dev/null 2>&1; then
-      if confirm "Python $(py_version "$py") is too new for the ML extras. Install uv (https://astral.sh/uv) to fetch Python 3.13?"; then
-        say "Installing uv into ~/.local/bin"
-        curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null || die "uv install failed"
-        PATH="$HOME/.local/bin:$PATH"
-      fi
+      # The user already chose the ML tooling, which was offered on the promise that the script can
+      # fetch a compatible Python. Do it without a second question.
+      say "Python $(py_version "$py") is too new for the ML tooling; fetching Python 3.13 with uv (https://astral.sh/uv, installed into ~/.local/bin)"
+      curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null || die "uv install failed"
+      PATH="$HOME/.local/bin:$PATH"
     fi
     if command -v uv >/dev/null 2>&1; then
       say "Python $(py_version "$py") is too new for the ML extras; creating $VENV with a uv-managed Python 3.13"
@@ -312,7 +332,8 @@ pip_install() {
     fi
   fi
   say "Installing $(basename "$wheel")${EXTRAS:+ with extras: $EXTRAS}"
-  "$VENV/bin/python" -m pip install --upgrade --find-links "$dir" "$spec"
+  # shellcheck disable=SC2046
+  "$VENV/bin/python" -m pip install --upgrade --find-links "$dir" $(torch_cpu_opts) "$spec"
   ok "effcc $("$VENV/bin/python" -m pip show effcc 2>/dev/null | awk '/^Version:/{print $2}') installed"
 
   if [ "$INSTALL_DSP" = 1 ]; then
@@ -340,21 +361,88 @@ configure_index() {
 
 venv_has_index() { "$VENV/bin/python" -m pip config --site get global.extra-index-url >/dev/null 2>&1; }
 
+# Read a secret from the terminal, echoing one star per character so a paste is visible.
+read_secret() {
+  local prompt="$1" ch="" reply=""
+  printf '%s' "$prompt" >/dev/tty
+  while IFS= read -r -s -n 1 ch </dev/tty; do
+    case "$ch" in
+      "") break ;;                                   # Enter
+      $'\177'|$'\b')                                 # Backspace
+        if [ -n "$reply" ]; then reply="${reply%?}"; printf '\b \b' >/dev/tty; fi ;;
+      *) reply+="$ch"; printf '*' >/dev/tty ;;
+    esac
+  done
+  printf '\n' >/dev/tty
+  SECRET="$reply"
+}
+
 ask_token() {
-  local reply=""
+  SECRET=""
   if [ -e /dev/tty ]; then
-    read -r -s -p "Paste your pip token from https://${INDEX_HOST}/ (input hidden): " reply </dev/tty || true
-    echo
+    read_secret "Paste your pip token from https://${INDEX_HOST}/ and press Enter: " || true
   fi
-  TOKEN="$reply"
+  TOKEN="$SECRET"
+}
+
+# Ask which ML import tooling to install, unless --extras or --yes already answered.
+ask_extras() {
+  [ "$EXTRAS_GIVEN" = 0 ] || { [ "$EXTRAS" != "none" ] || EXTRAS=""; return 0; }
+  [ "$ASSUME_YES" = 0 ] || return 0
+  [ -e /dev/tty ] || return 0
+  local reply=""
+  if [ "$OS" = "Darwin" ]; then
+    {
+      echo "Optional: ML import tooling, for converting trained models to run on the processor."
+      echo "Not needed to compile C or C++. Requires Python 3.10 to 3.13; the script can fetch one."
+      echo "  1) None (default)"
+      echo "  2) executorch  PyTorch models; pulls in PyTorch, about 500 MB of download"
+      echo "(LiteRT and ONNX import are not available on macOS.)"
+    } >/dev/tty
+    read -r -p "Choose 1 or 2 [1]: " reply </dev/tty || true
+    case "$reply" in 2|executorch) EXTRAS="executorch" ;; *) EXTRAS="" ;; esac
+  elif [ "$OS" = "Linux" ] && [ "$ARCH" = "x86_64" ]; then
+    {
+      echo "Optional: ML import tooling, for converting trained models to run on the processor."
+      echo "Not needed to compile C or C++. Requires Python 3.10 to 3.13; the script can fetch one."
+      echo "  1) None (default)"
+      echo "  2) litert      TensorFlow Lite / LiteRT models; about 150 MB of download"
+      echo "  3) onnx        ONNX models; about 300 MB of download"
+      echo "  4) executorch  PyTorch models; pulls in PyTorch, about 500 MB of download"
+      echo "  5) all         everything above, about 1 GB of download"
+    } >/dev/tty
+    read -r -p "Choose 1 to 5 [1]: " reply </dev/tty || true
+    case "$reply" in
+      2|litert) EXTRAS="litert" ;; 3|onnx) EXTRAS="onnx" ;;
+      4|executorch) EXTRAS="executorch" ;; 5|all) EXTRAS="all" ;; *) EXTRAS="" ;;
+    esac
+  fi
+  if [ -n "$EXTRAS" ]; then ok "ML import tooling: $EXTRAS"; else ok "ML import tooling: none (add it later with: $(rerun_hint "update --extras <name>"))"; fi
+}
+
+# PyTorch from PyPI drags in about 3 GB of GPU (CUDA) libraries on Linux, which model conversion
+# never uses. Adding PyTorch's CPU-only index makes pip pick the "+cpu" build of the same version.
+TORCH_CPU_INDEX="https://download.pytorch.org/whl/cpu"
+torch_cpu_opts() {
+  [ "$OS" = "Linux" ] || return 0
+  case ",$EXTRAS," in *,executorch,*|*,all,*) echo "--extra-index-url $TORCH_CPU_INDEX" ;; esac
 }
 
 pip_install_index() {
   local spec="effcc${EXTRAS:+[$EXTRAS]}${PIN:+==$PIN}"
   say "Installing $spec from https://${INDEX_HOST}/"
   # shellcheck disable=SC2086
-  if ! "$VENV/bin/python" -m pip install --upgrade $PRE "$spec"; then
-    die "pip could not install effcc from https://${INDEX_HOST}/. Check the token (a wrong or revoked token gives 401 errors) and your network."
+  # Large downloads (the ML extras pull in several hundred-megabyte files) can drop mid-file.
+  # Newer pip can resume them; ask it to keep trying.
+  local resume=""
+  if "$VENV/bin/python" -m pip install --help 2>/dev/null | grep -q -- '--resume-retries'; then resume="--resume-retries 30"; fi
+  # shellcheck disable=SC2086
+  if ! "$VENV/bin/python" -m pip install --upgrade $PRE $resume $(torch_cpu_opts) "$spec"; then
+    die "pip could not finish installing effcc. Read the last lines above:
+  - '401' or 'credentials' means the pip token is wrong or revoked: rerun and paste a fresh one.
+  - 'incomplete-download' or 'Connection' means the network dropped: just run this again. Files
+    already downloaded are kept, so it continues where it stopped:
+      $(rerun_hint "update${EXTRAS:+ --extras $EXTRAS}")"
   fi
   ok "effcc $("$VENV/bin/python" -m pip show effcc 2>/dev/null | awk '/^Version:/{print $2}') installed"
   if [ "$INSTALL_DSP" = 1 ]; then
@@ -459,7 +547,7 @@ attach_evk() {
   if ! exe="$(usbipd_exe)"; then
     cat <<MSG
 usbipd was not found on the Windows side. If you have not installed it, in PowerShell (as Administrator) run:
-  winget install usbipd
+  winget install usbipd --source winget
 If you just installed it, WSL still has the old PATH: in PowerShell run  wsl --shutdown , reopen this
 Ubuntu terminal, and rerun:  $(rerun_hint attach-evk)
 MSG
@@ -493,6 +581,89 @@ MSG
   echo "Note: after a power cycle or reconnect, rerun  $(rerun_hint attach-evk)  if the EVK disappears from WSL."
 }
 
+# ----------------------------------------------------------------------------
+# eff-start: one command that makes a new terminal ready to build and flash
+# ----------------------------------------------------------------------------
+START_BEGIN="# >>> effcc eff-start >>>"
+START_END="# <<< effcc eff-start <<<"
+SHORTCUT_NAME="Efficient SDK (WSL)"
+
+remove_start_block() {
+  local rc tmp
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    [ -f "$rc" ] && grep -qF "$START_BEGIN" "$rc" || continue
+    tmp="$(mktemp)"
+    awk -v b="$START_BEGIN" -v e="$START_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip{print}' "$rc" > "$tmp" && cat "$tmp" > "$rc"
+    rm -f "$tmp"
+  done
+}
+
+# Run PowerShell on the Windows side of WSL (the WindowsApps alias is not always on PATH).
+win_powershell() {
+  local c
+  for c in powershell.exe /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe; do
+    if command -v "$c" >/dev/null 2>&1 || [ -x "$c" ]; then "$c" -NoProfile -NonInteractive -Command "$1" 2>/dev/null | tr -d '\r'; return; fi
+  done
+  return 1
+}
+
+install_wsl_shortcut() {
+  [ "$IS_WSL" = 1 ] || return 0
+  local distro="${WSL_DISTRO_NAME:-Ubuntu}" ps
+  # The shortcut opens the distro in the Linux home directory with EFF_START set, which the
+  # profile block below turns into one eff-start run.
+  ps="\$d = if (\$env:EFF_SHORTCUT_DIR) { \$env:EFF_SHORTCUT_DIR } else { [Environment]::GetFolderPath('Desktop') };"
+  ps+=" \$s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path \$d '$SHORTCUT_NAME.lnk'));"
+  ps+=" \$s.TargetPath = (Join-Path \$env:WINDIR 'System32\\wsl.exe');"
+  ps+=" \$s.Arguments = '-d $distro --cd ~ -e env EFF_START=1 bash -li';"
+  ps+=" \$s.Description = 'Open WSL with the EVK attached and the effcc environment active';"
+  ps+=" \$s.Save(); Write-Output \$s.FullName"
+  local made; made="$(win_powershell "$ps" || true)"
+  if [ -n "$made" ]; then ok "desktop shortcut created: $SHORTCUT_NAME"; else warn "could not create the Windows desktop shortcut; eff-start still works from any Ubuntu terminal"; fi
+}
+
+remove_wsl_shortcut() {
+  [ "$IS_WSL" = 1 ] || return 0
+  win_powershell "\$d = if (\$env:EFF_SHORTCUT_DIR) { \$env:EFF_SHORTCUT_DIR } else { [Environment]::GetFolderPath('Desktop') }; Remove-Item -ErrorAction SilentlyContinue (Join-Path \$d '$SHORTCUT_NAME.lnk')" >/dev/null || true
+}
+
+install_start() {
+  [ "$DO_START" = 1 ] || return 0
+  local rc; rc="$(shell_rc)"
+  if [[ "$rc" == *fish* ]]; then warn "eff-start is not set up for fish; activate with: $(activate_hint)"; return 0; fi
+  say "Adding the eff-start command"
+  # Keep a copy of this script next to the environment: eff-start uses it to attach the EVK on WSL.
+  if [ -f "$0" ] && [ "$(basename "$0")" = effcc-setup.sh ]; then
+    cp "$0" "$VENV/bin/effcc-setup.sh"
+  else
+    curl -fsSL "$SCRIPT_URL" -o "$VENV/bin/effcc-setup.sh" 2>/dev/null || warn "could not save a copy of the setup script; eff-start will skip attaching the EVK"
+  fi
+  cat > "$VENV/bin/eff-start.sh" <<EFFSTART
+# Defines eff-start. Sourced from your shell profile; written by effcc-setup.sh.
+eff-start() {
+  local venv="$VENV"
+  if [ ! -f "\$venv/bin/activate" ]; then echo "eff-start: no effcc environment at \$venv"; return 1; fi
+  if grep -qi microsoft /proc/version 2>/dev/null && [ -f "\$venv/bin/effcc-setup.sh" ]; then
+    bash "\$venv/bin/effcc-setup.sh" attach-evk --venv "\$venv" || true
+  fi
+  . "\$venv/bin/activate"
+  echo "effcc environment active: \$(effcc --version 2>/dev/null | sed -n 's/^Version: //p')"
+  local evk; evk="\$(eff-flash --version 2>/dev/null | sed -n 's/^EVK firmware: //p')"
+  if [ -n "\$evk" ]; then echo "EVK connected, programmer firmware \$evk"; else echo "No EVK detected. Connect it and power it on, then run eff-start again."; fi
+}
+EFFSTART
+  remove_start_block
+  {
+    echo "$START_BEGIN"
+    echo "# Adds the eff-start command (effcc SDK). Remove with: effcc-setup.sh uninstall"
+    echo "[ -f \"$VENV/bin/eff-start.sh\" ] && . \"$VENV/bin/eff-start.sh\""
+    echo '[ -n "${EFF_START:-}" ] && { unset EFF_START; eff-start; }'
+    echo "$START_END"
+  } >> "$rc"
+  ok "eff-start added to $rc"
+  install_wsl_shortcut
+}
+
 verify() {
   say "Verifying"
   "$VENV/bin/effcc" --version | sed -n 's/^Version: /  effcc /p'
@@ -517,6 +688,7 @@ do_install() {
       say "$CMD: effcc from https://${INDEX_HOST}/ -> $VENV"
     fi
   fi
+  if [ "$CMD" = install ]; then ask_extras; elif [ "$EXTRAS" = none ]; then EXTRAS=""; fi
   install_deps
   ensure_venv
   if [ -n "$wheel" ]; then
@@ -529,17 +701,32 @@ do_install() {
   install_udev
   setup_wsl_usbip
   verify
+  install_start
   if [ "$IS_WSL" = 1 ]; then attach_evk; fi
-  cat <<DONE
+  if [ "$DO_START" = 1 ] && [[ "$(shell_rc)" != *fish* ]]; then
+    cat <<DONE
+
+Done. $([ "$IS_WSL" = 1 ] && echo "CLOSE THIS WINDOW NOW, then open a new Ubuntu terminal (Start > Ubuntu)" || echo "Open a new terminal") and run:
+  eff-start
+$([ "$IS_WSL" = 1 ] && echo "(eff-start only exists in windows opened after this install.)")
+It activates the environment$([ "$IS_WSL" = 1 ] && echo ", attaches the EVK to WSL,") and reports whether your EVK is connected.$([ "$IS_WSL" = 1 ] && printf "\nOr double-click \"%s\" on the Windows desktop, which does the same." "$SHORTCUT_NAME")
+To activate only this terminal now:  $(activate_hint)
+DONE
+  else
+    cat <<DONE
 
 Done. In every terminal where you build or flash, activate the environment first:
   $(activate_hint)
+DONE
+  fi
+  cat <<DONE
 
 Then, for example:
   effcc --version
   cd ~ && git clone https://github.com/EfficientComputer/electron-examples.git
   cd electron-examples/app_examples
-  cmake -S . -B bld -G Ninja && cmake --build bld --target quickstart/fabric/quickstart
+  cmake -S . -B bld -G Ninja -DEFF_ARCH=e1     # use e1x for the Electron E1x EVK
+  cmake --build bld --target quickstart/fabric/quickstart
   eff-flash bld/quickstart/fabric/quickstart
 DONE
 }
@@ -556,6 +743,8 @@ do_uninstall() {
   fi
 
   clean_legacy
+  remove_start_block; remove_wsl_shortcut
+  ok "removed the eff-start command"
 
   if [ "$OS" = "Linux" ] && [ -f "$UDEV_RULES_PATH" ] && [ "$DO_UDEV" = 1 ]; then
     if confirm "Remove the EVK udev rules ($UDEV_RULES_PATH)?"; then
@@ -583,7 +772,11 @@ do_uninstall() {
 
   echo
   echo "Uninstall complete. Open a new terminal so any removed environment variables take effect."
-  echo "Not removed: system packages (cmake, ninja, minicom, ...) and your dialout group membership."
+  if [ "$OS" = "Linux" ]; then
+    echo "Not removed: system packages (cmake, ninja, minicom, ...) and your dialout group membership."
+  else
+    echo "Not removed: the packages installed with Homebrew (cmake, ninja, minicom, ...)."
+  fi
 }
 
 case "$CMD" in
