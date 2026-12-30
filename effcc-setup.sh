@@ -164,21 +164,35 @@ fi
 # ----------------------------------------------------------------------------
 # System dependencies
 # ----------------------------------------------------------------------------
+# Run a quiet, slow command with a visible sign of life: a message, then a dot every few seconds.
+busy() {
+  local msg="$1" rc=0 dots; shift
+  printf '     %s ' "$msg"
+  ( while :; do sleep 3; printf '.'; done ) & dots=$!
+  "$@" || rc=$?
+  kill "$dots" 2>/dev/null; wait "$dots" 2>/dev/null || true
+  if [ "$rc" = 0 ]; then echo " done"; else echo " failed"; fi
+  return "$rc"
+}
+
 install_deps() {
   [ "$DO_DEPS" = 1 ] || return 0
   say "Installing system dependencies"
   if [ "$OS" = "Darwin" ]; then
     command -v brew >/dev/null 2>&1 || die "Homebrew is required on macOS. Install it from https://brew.sh and rerun."
-    brew install cmake ninja minicom git python@3.12 >/dev/null || warn "brew install reported a problem; continuing"
+    busy "Installing packages with Homebrew. This can take several minutes" brew install cmake ninja minicom git python@3.12 >/dev/null || warn "brew install reported a problem; continuing"
   elif command -v apt-get >/dev/null 2>&1; then
-    sudo apt-get update -qq
+    echo "     This step needs administrator rights. Enter your password if asked."
+    sudo -v
+    busy "Refreshing the package list" sudo apt-get update -qq
     # libsm6/libice6: OpenCV's window plugin needs them for the SDK's host-side viewers
     # (for example the HM0360 camera example); default WSL images lack them.
-    sudo apt-get install -y -qq build-essential binutils libcurl4-openssl-dev cmake ninja-build git minicom unzip \
-      python3 python3-venv python3-pip libsm6 libice6
+    busy "Downloading and installing build tools. This can take several minutes" \
+      sudo apt-get install -y -qq build-essential binutils libcurl4-openssl-dev cmake ninja-build git minicom unzip \
+      python3 python3-venv python3-pip libsm6 libice6 >/dev/null
     if [ "$IS_WSL" = 1 ]; then
       # USB/IP client tools, so the EVK can be passed through from Windows (usbipd-win).
-      sudo apt-get install -y -qq linux-tools-generic hwdata usbutils
+      busy "Installing the USB tools for WSL" sudo apt-get install -y -qq linux-tools-generic hwdata usbutils >/dev/null
     fi
   elif command -v dnf >/dev/null 2>&1; then
     sudo dnf install -y gcc glibc-devel binutils libcurl-devel cmake ninja-build git minicom unzip python3 python3-pip libSM libICE
