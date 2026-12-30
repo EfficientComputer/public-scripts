@@ -332,7 +332,8 @@ pip_install() {
     fi
   fi
   say "Installing $(basename "$wheel")${EXTRAS:+ with extras: $EXTRAS}"
-  "$VENV/bin/python" -m pip install --upgrade --find-links "$dir" "$spec"
+  # shellcheck disable=SC2046
+  "$VENV/bin/python" -m pip install --upgrade --find-links "$dir" $(torch_cpu_opts) "$spec"
   ok "effcc $("$VENV/bin/python" -m pip show effcc 2>/dev/null | awk '/^Version:/{print $2}') installed"
 
   if [ "$INSTALL_DSP" = 1 ]; then
@@ -395,7 +396,7 @@ ask_extras() {
       echo "Optional: ML import tooling, for converting trained models to run on the processor."
       echo "Not needed to compile C or C++. Requires Python 3.10 to 3.13; the script can fetch one."
       echo "  1) None (default)"
-      echo "  2) executorch  PyTorch models; pulls in PyTorch and its GPU libraries, about 3 GB of download"
+      echo "  2) executorch  PyTorch models; pulls in PyTorch, about 500 MB of download"
       echo "(LiteRT and ONNX import are not available on macOS.)"
     } >/dev/tty
     read -r -p "Choose 1 or 2 [1]: " reply </dev/tty || true
@@ -407,8 +408,8 @@ ask_extras() {
       echo "  1) None (default)"
       echo "  2) litert      TensorFlow Lite / LiteRT models; about 150 MB of download"
       echo "  3) onnx        ONNX models; about 300 MB of download"
-      echo "  4) executorch  PyTorch models; pulls in PyTorch and its GPU libraries, about 3 GB of download"
-      echo "  5) all         everything above, about 3.5 GB of download"
+      echo "  4) executorch  PyTorch models; pulls in PyTorch, about 500 MB of download"
+      echo "  5) all         everything above, about 1 GB of download"
     } >/dev/tty
     read -r -p "Choose 1 to 5 [1]: " reply </dev/tty || true
     case "$reply" in
@@ -417,6 +418,14 @@ ask_extras() {
     esac
   fi
   if [ -n "$EXTRAS" ]; then ok "ML import tooling: $EXTRAS"; else ok "ML import tooling: none (add it later with: $(rerun_hint "update --extras <name>"))"; fi
+}
+
+# PyTorch from PyPI drags in about 3 GB of GPU (CUDA) libraries on Linux, which model conversion
+# never uses. Adding PyTorch's CPU-only index makes pip pick the "+cpu" build of the same version.
+TORCH_CPU_INDEX="https://download.pytorch.org/whl/cpu"
+torch_cpu_opts() {
+  [ "$OS" = "Linux" ] || return 0
+  case ",$EXTRAS," in *,executorch,*|*,all,*) echo "--extra-index-url $TORCH_CPU_INDEX" ;; esac
 }
 
 pip_install_index() {
@@ -428,7 +437,7 @@ pip_install_index() {
   local resume=""
   if "$VENV/bin/python" -m pip install --help 2>/dev/null | grep -q -- '--resume-retries'; then resume="--resume-retries 30"; fi
   # shellcheck disable=SC2086
-  if ! "$VENV/bin/python" -m pip install --upgrade $PRE $resume "$spec"; then
+  if ! "$VENV/bin/python" -m pip install --upgrade $PRE $resume $(torch_cpu_opts) "$spec"; then
     die "pip could not finish installing effcc. Read the last lines above:
   - '401' or 'credentials' means the pip token is wrong or revoked: rerun and paste a fresh one.
   - 'incomplete-download' or 'Connection' means the network dropped: just run this again. Files
