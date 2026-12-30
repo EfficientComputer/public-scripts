@@ -395,7 +395,7 @@ ask_extras() {
       echo "Optional: ML import tooling, for converting trained models to run on the processor."
       echo "Not needed to compile C or C++. Requires Python 3.10 to 3.13; the script can fetch one."
       echo "  1) None (default)"
-      echo "  2) executorch  PyTorch models; pulls in PyTorch, about 1 GB of download"
+      echo "  2) executorch  PyTorch models; pulls in PyTorch and its GPU libraries, about 3 GB of download"
       echo "(LiteRT and ONNX import are not available on macOS.)"
     } >/dev/tty
     read -r -p "Choose 1 or 2 [1]: " reply </dev/tty || true
@@ -407,8 +407,8 @@ ask_extras() {
       echo "  1) None (default)"
       echo "  2) litert      TensorFlow Lite / LiteRT models; about 150 MB of download"
       echo "  3) onnx        ONNX models; about 300 MB of download"
-      echo "  4) executorch  PyTorch models; pulls in PyTorch, about 1 GB of download"
-      echo "  5) all         everything above"
+      echo "  4) executorch  PyTorch models; pulls in PyTorch and its GPU libraries, about 3 GB of download"
+      echo "  5) all         everything above, about 3.5 GB of download"
     } >/dev/tty
     read -r -p "Choose 1 to 5 [1]: " reply </dev/tty || true
     case "$reply" in
@@ -423,8 +423,17 @@ pip_install_index() {
   local spec="effcc${EXTRAS:+[$EXTRAS]}${PIN:+==$PIN}"
   say "Installing $spec from https://${INDEX_HOST}/"
   # shellcheck disable=SC2086
-  if ! "$VENV/bin/python" -m pip install --upgrade $PRE "$spec"; then
-    die "pip could not install effcc from https://${INDEX_HOST}/. Check the token (a wrong or revoked token gives 401 errors) and your network."
+  # Large downloads (the ML extras pull in several hundred-megabyte files) can drop mid-file.
+  # Newer pip can resume them; ask it to keep trying.
+  local resume=""
+  if "$VENV/bin/python" -m pip install --help 2>/dev/null | grep -q -- '--resume-retries'; then resume="--resume-retries 30"; fi
+  # shellcheck disable=SC2086
+  if ! "$VENV/bin/python" -m pip install --upgrade $PRE $resume "$spec"; then
+    die "pip could not finish installing effcc. Read the last lines above:
+  - '401' or 'credentials' means the pip token is wrong or revoked: rerun and paste a fresh one.
+  - 'incomplete-download' or 'Connection' means the network dropped: just run this again. Files
+    already downloaded are kept, so it continues where it stopped:
+      $(rerun_hint "update${EXTRAS:+ --extras $EXTRAS}")"
   fi
   ok "effcc $("$VENV/bin/python" -m pip show effcc 2>/dev/null | awk '/^Version:/{print $2}') installed"
   if [ "$INSTALL_DSP" = 1 ]; then
